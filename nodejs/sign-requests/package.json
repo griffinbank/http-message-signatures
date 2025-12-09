@@ -1,0 +1,19 @@
+{
+  "name": "griffin_api",
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Griffin Request Signing Demo",
+  "main": "main.js",
+  "directories": {
+    "lib": "lib"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "node-fetch": "^3.3.2",
+    "uuid": "^13.0.0"
+  }
+}
