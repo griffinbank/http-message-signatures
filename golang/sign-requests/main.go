@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/base64"
@@ -13,15 +16,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/yaronf/httpsign"
 )
 
 const VerifyUrl = "https://api.griffin.com/v0/security/message-signature/verify"
 
-// loadPrivateKey reads an Ed25519 private key from a PEM file
+// loadPrivateKey reads an Ed25519 or EC P-521 private key from a PKCS#8 PEM file
 // Follow our guides to generate a public/private key pair
 // https://docs.griffin.com/docs/guides/how-to-create-message-signatures#create-a-public-and-private-key
-func loadPrivateKey(filepath string) (ed25519.PrivateKey, error) {
+func loadPrivateKey(filepath string) (crypto.PrivateKey, error) {
 	pemData, err := os.ReadFile(filepath)
 	if err != nil {
 		return nil, fmt.Errorf("error reading PEM file: %w", err)
@@ -38,12 +42,25 @@ func loadPrivateKey(filepath string) (ed25519.PrivateKey, error) {
 		return nil, fmt.Errorf("failed to parse private key: %w", err)
 	}
 
-	ed25519Key, ok := privateKey.(ed25519.PrivateKey)
-	if !ok {
-		return nil, fmt.Errorf("not an Ed25519 private key")
-	}
+	return privateKey, nil
+}
 
-	return ed25519Key, nil
+// newSigner returns a signer for the key's algorithm: Ed25519, or ECDSA on
+// P-521 with SHA-512 (the JWS algorithm ES512).
+func newSigner(privateKey crypto.PrivateKey, config *httpsign.SignConfig, fields httpsign.Fields) (*httpsign.Signer, error) {
+	switch key := privateKey.(type) {
+	case ed25519.PrivateKey:
+		fmt.Printf("Loaded Ed25519 private key. Public key: %x\n", key.Public())
+		return httpsign.NewEd25519Signer(key, config.SignAlg(true), fields)
+	case *ecdsa.PrivateKey:
+		if key.Curve != elliptic.P521() {
+			return nil, fmt.Errorf("unsupported EC curve %s: only P-521 is supported", key.Curve.Params().Name)
+		}
+		fmt.Println("Loaded EC P-521 private key")
+		return httpsign.NewJWSSigner(jwa.ES512, key, config.SignAlg(false), fields)
+	default:
+		return nil, fmt.Errorf("unsupported private key type %T: use Ed25519 or EC P-521", privateKey)
+	}
 }
 
 // generateContentDigest creates a SHA-512 digest of the request body
@@ -75,13 +92,11 @@ func main() {
 	}
 
 	// Load the private key
-	ed25519Key, err := loadPrivateKey(privateKeyPath)
+	privateKey, err := loadPrivateKey(privateKeyPath)
 	if err != nil {
 		fmt.Println("Error loading private key:", err)
 		return
 	}
-
-	fmt.Printf("Successfully loaded Ed25519 private key. Public key: %x\n", ed25519Key.Public())
 
 	// A new one should be generated at every request
 	nonce := uuid.New().String()
@@ -90,7 +105,6 @@ func main() {
 	expires := time.Now().Add(5 * time.Minute).UTC().Unix()
 
 	signConfig := httpsign.NewSignConfig().
-		SignAlg(true).
 		SetKeyID(keyId).
 		SetNonce(nonce).
 		SetTag("sig1").
@@ -100,9 +114,9 @@ func main() {
 	signerFields := httpsign.NewFields()
 	signerFields.AddHeaders("@method", "@authority", "@path", "content-type", "content-length", "date", "content-digest")
 
-	signer, err := httpsign.NewEd25519Signer(ed25519Key, signConfig, *signerFields)
+	signer, err := newSigner(privateKey, signConfig, *signerFields)
 	if err != nil {
-		fmt.Println("httpsign.NewEd25519Signer failed", err)
+		fmt.Println("Error creating signer:", err)
 		return
 	}
 
@@ -115,14 +129,14 @@ func main() {
 	req.Header.Add("Authorization", "GriffinAPIKey "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	// GET request, no body
-	req.Header.Set("Content-Length", "") 
+	req.Header.Set("Content-Length", "")
 
 	// The date format is arbitary. Not verified.
-	timeNow := time.Now().Format(time.RFC1123) 
+	timeNow := time.Now().Format(time.RFC1123)
 	req.Header.Set("Date", timeNow)
 
 	// GET request, no body hence no digest
-	digest := generateContentDigest(nil) 
+	digest := generateContentDigest(nil)
 	req.Header.Set("Content-Digest", digest)
 
 	transport := &http.Transport{
