@@ -22,7 +22,7 @@ Griffin uses [HTTP Message Signatures](https://datatracker.ietf.org/doc/html/rfc
 
 To use the Griffin API securely:
 
-1. Generate an Ed25519 key pair
+1. Generate an Ed25519 or EC P-521 key pair
 2. Register your public key with Griffin via the [app](https://app.griffin.com/)
 3. Sign your API requests using your private key
 

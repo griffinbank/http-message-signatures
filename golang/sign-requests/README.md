@@ -6,14 +6,23 @@ This example demonstrates how to sign API requests to Griffin using Go and the `
 
 - Go 1.16 or later
 - An API key from Griffin
-- An Ed25519 key pair registered with Griffin
+- An Ed25519 or EC P-521 key pair registered with Griffin
 
-## Generating an Ed25519 Key Pair
+## Generating a Key Pair
 
-You can generate an Ed25519 key pair using the `openssl` command:
+Griffin accepts Ed25519 keys and EC P-521 keys (signed with ECDSA and SHA-512, the JWS algorithm `ES512`). The example picks the algorithm from the type of your private key.
+
+To generate an Ed25519 key pair with `openssl`:
 
 ```bash
- openssl genpkey -algorithm ed25519 -out private_key.pem -outpubkey public_key.pem
+openssl genpkey -algorithm ed25519 -out private_key.pem -outpubkey public_key.pem
+```
+
+To generate an EC P-521 key pair:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-521 -pkeyopt ec_param_enc:named_curve -out private_key.pem
+openssl pkey -in private_key.pem -pubout -out public_key.pem
 ```
 
 Follow our [documentation](https://docs.griffin.com/docs/guides/how-to-create-message-signatures/) for a step by step on registering your public key.
@@ -50,7 +59,7 @@ go run main.go
 ```
 
 This will:
-1. Load your Ed25519 private key
+1. Load your Ed25519 or EC P-521 private key
 2. Create and sign a request to Griffin's message signature verification endpoint
 3. Print the response and request headers for debugging
 
@@ -59,7 +68,7 @@ This will:
 If you encounter errors:
 
 - Check that your environment variables are set correctly
-- Ensure your private key is a valid Ed25519 key in PEM format
+- Ensure your private key is a valid Ed25519 or EC P-521 key in PKCS#8 PEM format
 - Verify that your key ID matches the one registered with Griffin
 - Check the request headers in the debug output to ensure they're formatted correctly
 

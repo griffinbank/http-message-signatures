@@ -7,11 +7,51 @@ import requests
 import time
 import uuid
 
-from http_message_signatures import HTTPMessageSigner, HTTPSignatureKeyResolver, algorithms
-from cryptography.hazmat.primitives import serialization
+from http_message_signatures import HTTPMessageSigner, HTTPSignatureAlgorithm, HTTPSignatureKeyResolver, algorithms
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
 
 # Griffin API endpoint for verifying message signatures
 VERIFY_URL = "https://api.griffin.com/v0/security/message-signature/verify"
+
+
+class ES512(HTTPSignatureAlgorithm):
+    """ECDSA on P-521 with SHA-512 (the JWS algorithm ES512, RFC 9421 section 3.3.7).
+
+    The signature is the fixed-length concatenation of r and s (66 bytes each),
+    not DER.
+    """
+
+    algorithm_id = "ES512"
+    _coordinate_size = 66
+
+    def __init__(self, public_key=None, private_key=None):
+        for key in (public_key, private_key):
+            if key is not None and not isinstance(key.curve, ec.SECP521R1):
+                raise ValueError("ES512 requires a P-521 key")
+        self.public_key = public_key
+        self.private_key = private_key
+
+    def sign(self, message: bytes) -> bytes:
+        r, s = decode_dss_signature(self.private_key.sign(message, ec.ECDSA(hashes.SHA512())))
+        return r.to_bytes(self._coordinate_size, "big") + s.to_bytes(self._coordinate_size, "big")
+
+    def verify(self, signature: bytes, message: bytes) -> None:
+        if len(signature) != 2 * self._coordinate_size:
+            raise ValueError("Unexpected signature length")
+        r = int.from_bytes(signature[: self._coordinate_size], "big")
+        s = int.from_bytes(signature[self._coordinate_size :], "big")
+        self.public_key.verify(encode_dss_signature(r, s), message, ec.ECDSA(hashes.SHA512()))
+
+
+def signature_algorithm_for(private_key):
+    """Picks the signature algorithm from the type of the private key."""
+    if isinstance(private_key, ed25519.Ed25519PrivateKey):
+        return algorithms.ED25519
+    if isinstance(private_key, ec.EllipticCurvePrivateKey) and isinstance(private_key.curve, ec.SECP521R1):
+        return ES512
+    raise ValueError("Unsupported private key: use Ed25519 or EC P-521")
 
 class GriffinKeyResolver(HTTPSignatureKeyResolver):
     """Key resolver for Griffin HTTP message signatures."""
@@ -49,7 +89,8 @@ class GriffinKeyResolver(HTTPSignatureKeyResolver):
             encoding=serialization.Encoding.PEM,
             format=serialization.PublicFormat.SubjectPublicKeyInfo
         )
-        print(f"Successfully loaded Ed25519 key pair. Public key hash: {hash(public_key_pem)}")
+        self.signature_algorithm = signature_algorithm_for(self.private_key)
+        print(f"Successfully loaded {self.signature_algorithm.algorithm_id} key pair. Public key hash: {hash(public_key_pem)}")
 
 
     def resolve_public_key(self, key_id: str):
@@ -112,7 +153,7 @@ def main():
     prepared_request.headers["Content-Digest"] = content_digest
     
     # Sign the request
-    signer = HTTPMessageSigner(signature_algorithm=algorithms.ED25519, key_resolver=key_resolver)
+    signer = HTTPMessageSigner(signature_algorithm=key_resolver.signature_algorithm, key_resolver=key_resolver)
     signer.sign(
         prepared_request, 
         key_id=key_id, 
@@ -120,6 +161,8 @@ def main():
         nonce=nonce, 
         include_alg=False, 
         created=created, 
+        # Keep the SHA-512 Content-Digest set above: the library would otherwise add a SHA-256 one.
+        use_existing_digest=True,
         covered_component_ids=(
             "@method", "@authority", "@path", "content-type", 
             "content-length", "date", "content-digest", "@query"
